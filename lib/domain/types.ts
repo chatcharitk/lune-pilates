@@ -87,9 +87,9 @@ export const FREE_CANCEL_HOURS = 6;
  * FIRST to book it — the studio needs notice to open an empty class; the app tells
  * them to contact admin on LINE instead. A class someone is already booked into is
  * running anyway, so it stays bookable until the start (owner's change, 2026-10-24).
- * The front desk is not bound by any of it.
+ * The front desk is not bound by any of it. Widened 30 → 40 minutes (owner, 2026-11-09).
  */
-export const BOOKING_CUTOFF_MINUTES = 30;
+export const BOOKING_CUTOFF_MINUTES = 40;
 
 /** True once the last-minute window has begun (start − BOOKING_CUTOFF_MINUTES). */
 export function isPastBookingCutoff(startsAt: Date, now: Date = new Date()): boolean {

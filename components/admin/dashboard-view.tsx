@@ -16,6 +16,7 @@
 // is keyed; the read model's Bilingual fields go through tt().
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { useAdminLang } from "./admin-context";
 import { Avatar } from "./ui";
@@ -55,8 +56,10 @@ const FILL_META: Record<string, { key: StrKey; color: string }> = {
 
 export function DashboardView({ overview }: { overview: DashboardOverview }) {
   const { t, lang } = useAdminLang();
-  const [period, setPeriod] = useState<"mtd" | "today">("mtd");
+  const [periodPick, setPeriod] = useState<"mtd" | "today">("mtd");
   const { sales, capacity, retention, period: meta } = overview;
+  // A past month has no "today" — it always shows the whole month.
+  const period = meta.isCurrent ? periodPick : "mtd";
 
   // "As of" date in the active language (full weekday + date).
   const asOfLabel = formatStudioDate(new Date(meta.asOf), lang, {
@@ -78,30 +81,39 @@ export function DashboardView({ overview }: { overview: DashboardOverview }) {
             {t("as_of")} {asOfLabel}
           </p>
         </div>
-        <PeriodToggle period={period} setPeriod={setPeriod} />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <MonthPicker meta={meta} />
+          {meta.isCurrent && <PeriodToggle period={period} setPeriod={setPeriod} />}
+        </div>
       </header>
 
       {/* ════ 01 · SALES & REVENUE ════ */}
       <SectionLabel n="01" title={t("sales_revenue")} sub={t("sales_top_priority")} />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.55fr_1fr_1fr]">
-        <SalesCard sales={sales} period={period} />
-        <RevenueMixDonut sales={sales} />
-        <TrialConversionGauge sales={sales} />
+        <SalesCard sales={sales} period={period} meta={meta} />
+        <RevenueMixDonut sales={sales} meta={meta} />
+        <TrialConversionGauge sales={sales} isCurrent={meta.isCurrent} />
         <PackageLiabilityCard sales={sales} />
       </div>
 
-      <PerInstructorPanel sales={sales} />
+      <PerInstructorPanel sales={sales} meta={meta} />
 
       {/* ════ 02 · CAPACITY & OPERATIONS ════ */}
       <SectionLabel n="02" title={t("capacity_ops")} spaced />
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <FillRatePanel capacity={capacity} />
-        <AlertsPanel alerts={capacity.alerts} />
+      <div className={`grid grid-cols-1 gap-4 ${meta.isCurrent ? "lg:grid-cols-2" : ""}`}>
+        <FillRatePanel capacity={capacity} isCurrent={meta.isCurrent} />
+        {/* Alerts are decisions for the next 48 h — meaningless for a month already over. */}
+        {meta.isCurrent && <AlertsPanel alerts={capacity.alerts} />}
       </div>
 
       {/* ════ 03 · RETENTION & CRM ════ */}
-      <SectionLabel n="03" title={t("retention_crm")} spaced />
+      <SectionLabel
+        n="03"
+        title={t("retention_crm")}
+        sub={meta.isCurrent ? undefined : t("as_of_today_note")}
+        spaced
+      />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.1fr_1fr]">
         <ExpiringPanel rows={retention.expiringSoon} />
         <HouseUsagePanel houses={retention.houseUsage} />
@@ -113,6 +125,47 @@ export function DashboardView({ overview }: { overview: DashboardOverview }) {
 }
 
 // ───────────────────────── shared chrome ─────────────────────────
+
+type PeriodMeta = DashboardOverview["period"];
+
+/** Look back at a past month (2026-11-09): the choice lives in the URL (?month=YYYY-MM). */
+function MonthPicker({ meta }: { meta: PeriodMeta }) {
+  const { t, tt } = useAdminLang();
+  const router = useRouter();
+  const current = meta.months[0]?.value;
+  return (
+    <label className="relative">
+      <span className="sr-only">{t("dashboard_month")}</span>
+      <select
+        value={meta.month}
+        onChange={(e) => {
+          const v = e.target.value;
+          router.push(v === current ? "/admin/dashboard" : `/admin/dashboard?month=${v}`);
+        }}
+        className="h-[38px] appearance-none rounded-[11px] border border-line-strong bg-surface-2 py-0 pl-3.5 pr-9 font-body text-[13px] font-semibold text-ink"
+      >
+        {meta.months.map((m) => (
+          <option key={m.value} value={m.value}>
+            {tt(m.label)}
+          </option>
+        ))}
+      </select>
+      <svg
+        className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted"
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        aria-hidden
+      >
+        <path d="M6 9l6 6 6-6" />
+      </svg>
+    </label>
+  );
+}
 
 function PeriodToggle({
   period,
@@ -238,8 +291,16 @@ function Chevron({ up }: { up: boolean }) {
 
 // ───────────────────────── 01 · sales ─────────────────────────
 
-function SalesCard({ sales, period }: { sales: DashboardOverview["sales"]; period: "mtd" | "today" }) {
-  const { t } = useAdminLang();
+function SalesCard({
+  sales,
+  period,
+  meta,
+}: {
+  sales: DashboardOverview["sales"];
+  period: "mtd" | "today";
+  meta: PeriodMeta;
+}) {
+  const { t, tt } = useAdminLang();
   const primary =
     period === "mtd"
       ? { eyebrow: t("sales_revenue_mtd"), value: sales.revenueMtd, delta: sales.deltaMtdPct, deltaKey: "vs_last_month" as StrKey }
@@ -249,8 +310,13 @@ function SalesCard({ sales, period }: { sales: DashboardOverview["sales"]; perio
       ? { eyebrow: t("period_today"), value: sales.revenueToday, delta: sales.deltaTodayPct, deltaKey: "vs_yesterday" as StrKey }
       : { eyebrow: t("sales_revenue_mtd"), value: sales.revenueMtd, delta: sales.deltaMtdPct, deltaKey: "vs_last_month" as StrKey };
 
+  // A past month: its whole-month total (vs the month before), no "today" column.
+  if (!meta.isCurrent) {
+    primary.eyebrow = `${t("revenue_whole_month")} · ${tt(meta.monthLabel)}`;
+  }
+  const sparkKey: StrKey = meta.isCurrent ? "daily_revenue_14d" : "daily_revenue_month";
   const sparkValues = sales.dailyRevenue.map((d) => d.amount);
-  const sparkAria = `${t("daily_revenue_14d")}: ${sparkValues.map((v) => thb(v)).join(", ")}`;
+  const sparkAria = `${t(sparkKey)}: ${sparkValues.map((v) => thb(v)).join(", ")}`;
 
   return (
     <div className="flex flex-col rounded-[18px] bg-admin-ink p-4 md:p-6 text-cream lg:row-span-2">
@@ -262,18 +328,22 @@ function SalesCard({ sales, period }: { sales: DashboardOverview["sales"]; perio
           </p>
           <DeltaPill pct={primary.delta} suffixKey={primary.deltaKey} dark />
         </div>
-        <div className="hidden w-px bg-cream/[0.14] sm:block" />
-        <div className="flex-1">
-          <Eyebrow dark>{secondary.eyebrow}</Eyebrow>
-          <p className="mt-1.5 font-head text-[26px] font-bold leading-[1.05] tracking-[-0.5px] text-cream/[0.86]">
-            {thb(secondary.value)}
-          </p>
-          <DeltaPill pct={secondary.delta} suffixKey={secondary.deltaKey} dark />
-        </div>
+        {meta.isCurrent && (
+          <>
+            <div className="hidden w-px bg-cream/[0.14] sm:block" />
+            <div className="flex-1">
+              <Eyebrow dark>{secondary.eyebrow}</Eyebrow>
+              <p className="mt-1.5 font-head text-[26px] font-bold leading-[1.05] tracking-[-0.5px] text-cream/[0.86]">
+                {thb(secondary.value)}
+              </p>
+              <DeltaPill pct={secondary.delta} suffixKey={secondary.deltaKey} dark />
+            </div>
+          </>
+        )}
       </div>
       <div className="mt-auto pt-5">
         <div className="mb-2.5">
-          <Eyebrow dark>{t("daily_revenue_14d")}</Eyebrow>
+          <Eyebrow dark>{t(sparkKey)}</Eyebrow>
         </div>
         <Sparkline data={sparkValues} ariaLabel={sparkAria} dark />
       </div>
@@ -281,8 +351,8 @@ function SalesCard({ sales, period }: { sales: DashboardOverview["sales"]; perio
   );
 }
 
-function RevenueMixDonut({ sales }: { sales: DashboardOverview["sales"] }) {
-  const { t } = useAdminLang();
+function RevenueMixDonut({ sales, meta }: { sales: DashboardOverview["sales"]; meta: PeriodMeta }) {
+  const { t, tt } = useAdminLang();
   const segments = sales.revenueMix.map((m) => ({
     pct: m.pct,
     color: MIX_META[m.category]?.color ?? "var(--color-taupe)",
@@ -292,12 +362,12 @@ function RevenueMixDonut({ sales }: { sales: DashboardOverview["sales"] }) {
     .join(", ")}`;
   return (
     <Card className="flex flex-col p-4 md:p-5">
-      <Eyebrow>{t("revenue_mix")}</Eyebrow>
+      <Eyebrow>{meta.isCurrent ? t("revenue_mix") : `${t("revenue_mix_plain")} · ${tt(meta.monthLabel)}`}</Eyebrow>
       <div className="mt-3.5 flex items-center gap-4">
         <Donut
           segments={segments}
           centerTop={thbCompact(sales.revenueTotalMix)}
-          centerBottom={t("period_mtd").toUpperCase()}
+          centerBottom={meta.isCurrent ? t("period_mtd").toUpperCase() : tt(meta.monthLabel)}
           ariaLabel={aria}
         />
         <ul className="flex flex-1 flex-col gap-2.5">
@@ -323,7 +393,7 @@ function RevenueMixDonut({ sales }: { sales: DashboardOverview["sales"] }) {
   );
 }
 
-function TrialConversionGauge({ sales }: { sales: DashboardOverview["sales"] }) {
+function TrialConversionGauge({ sales, isCurrent }: { sales: DashboardOverview["sales"]; isCurrent: boolean }) {
   const { t } = useAdminLang();
   const { converted, total, pct } = sales.trialConversion;
   const aria = `${t("trial_conversion")}: ${pct}% — ${converted} ${t("trial_of")} ${total}`;
@@ -340,7 +410,7 @@ function TrialConversionGauge({ sales }: { sales: DashboardOverview["sales"] }) 
               {converted} {t("trial_of")} {total}
             </b>
             <br />
-            {t("trials_converted")}
+            {t(isCurrent ? "trials_converted" : "trials_converted_month")}
           </p>
         </div>
       </div>
@@ -374,14 +444,16 @@ function PackageLiabilityCard({ sales }: { sales: DashboardOverview["sales"] }) 
   );
 }
 
-function PerInstructorPanel({ sales }: { sales: DashboardOverview["sales"] }) {
+function PerInstructorPanel({ sales, meta }: { sales: DashboardOverview["sales"]; meta: PeriodMeta }) {
   const { t, tt } = useAdminLang();
   const maxRev = Math.max(1, ...sales.perInstructor.map((r) => r.revenue));
   return (
     <Card className="mt-4 p-4 md:p-6">
       <div className="mb-1 flex items-baseline justify-between gap-3">
         <h3 className="font-head text-[16.5px] font-semibold text-ink">{t("revenue_per_instructor")}</h3>
-        <span className="font-body text-[12.5px] text-muted">{t("per_instructor_basis")}</span>
+        <span className="font-body text-[12.5px] text-muted">
+          {meta.isCurrent ? t("per_instructor_basis") : tt(meta.monthLabel)}
+        </span>
       </div>
       <p className="mb-[18px] font-body text-[12.5px] text-muted">{t("per_instructor_sub")}</p>
       <ul className="flex flex-col gap-4">
@@ -415,12 +487,12 @@ function PerInstructorPanel({ sales }: { sales: DashboardOverview["sales"] }) {
 
 // ───────────────────────── 02 · capacity ─────────────────────────
 
-function FillRatePanel({ capacity }: { capacity: CapacitySection }) {
+function FillRatePanel({ capacity, isCurrent }: { capacity: CapacitySection; isCurrent: boolean }) {
   const { t } = useAdminLang();
   return (
     <Card className="p-4 md:p-6">
       <h3 className="font-head text-[16.5px] font-semibold text-ink">{t("class_fill_rate")}</h3>
-      <p className="mb-1 mt-0.5 font-body text-[12.5px] text-muted">{t("avg_group_30d")}</p>
+      <p className="mb-1 mt-0.5 font-body text-[12.5px] text-muted">{t(isCurrent ? "avg_group_30d" : "avg_group_month")}</p>
       <div className="mb-1 flex items-baseline gap-2.5">
         <span className="font-head text-[40px] font-bold tracking-[-1px] text-ink">
           {capacity.fillRateOverall}%

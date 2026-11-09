@@ -17,10 +17,16 @@ import { AdminForbidden } from "@/components/admin/admin-forbidden";
 // /admin/schedule (CLAUDE.md §5 inv 5).
 export const dynamic = "force-dynamic";
 
-export default async function AdminDashboardPage() {
+export default async function AdminDashboardPage({
+  searchParams,
+}: {
+  // ?month=YYYY-MM looks back at a past month (2026-11-09); absent = this month.
+  searchParams: Promise<{ month?: string }>;
+}) {
   if (!(await requireOwner())) {
     return <AdminForbidden />;
   }
-  const overview = await getDashboardOverview();
+  const { month } = await searchParams;
+  const overview = await getDashboardOverview(new Date(), month);
   return <DashboardView overview={overview} />;
 }

@@ -228,7 +228,7 @@ export type ConfirmWaitlistFailureCode =
   | "OFFER_LOST"
   | "CLASS_NOT_FOUND"
   | "NO_USABLE_PACKAGE"
-  // Claiming a seat IS a booking, so the same 30-minute cutoff applies.
+  // Claiming a seat IS a booking, so the same last-minute cutoff (BOOKING_CUTOFF_MINUTES) applies.
   | "TOO_LATE_TO_BOOK"
   // Claiming a seat IS a booking, so the studio's rules apply to it too.
   | "TERMS_NOT_ACCEPTED"

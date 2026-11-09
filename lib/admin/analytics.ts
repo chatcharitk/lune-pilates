@@ -50,7 +50,7 @@ import {
   priorDayBounds,
   priorPeriodBounds,
 } from "@/lib/admin/period";
-import { addDays, formatStudioDate, studioParts, studioStartOfDay } from "@/lib/time";
+import { addDays, formatStudioDate, studioInstant, studioParts, studioStartOfDay } from "@/lib/time";
 import { mockDataMode } from "@/lib/mock-mode";
 
 // ═════════════════════════ fixed-window constants ═════════════════════════
@@ -184,7 +184,16 @@ export interface RetentionSection {
 
 /** The whole Business Dashboard in one fetch. */
 export interface DashboardOverview {
-  period: { asOf: string; monthLabel: Bilingual };
+  period: {
+    asOf: string;
+    monthLabel: Bilingual;
+    /** The month shown, "YYYY-MM" (Bangkok). */
+    month: string;
+    /** True for the running month; a past month shows the WHOLE month instead. */
+    isCurrent: boolean;
+    /** Months the owner can pick, newest first (current month back to the first sale). */
+    months: { value: string; label: Bilingual }[];
+  };
   sales: SalesSection;
   capacity: CapacitySection;
   retention: RetentionSection;
@@ -298,30 +307,98 @@ export function withMixPct(
  * parallel (Promise.all). The page is `dynamic = 'force-dynamic'` and awaits
  * exactly this.
  */
-export async function getDashboardOverview(now: Date = new Date()): Promise<DashboardOverview> {
-  const [sales, capacity, retention] = await Promise.all([
-    buildSalesSection(now),
-    buildCapacitySection(now),
+export async function getDashboardOverview(
+  now: Date = new Date(),
+  /** "YYYY-MM" to look back at a past month (2026-11-09). Absent/invalid/future → this month. */
+  month?: string | null,
+): Promise<DashboardOverview> {
+  const view = resolveDashboardMonth(month, now);
+  const [sales, capacity, retention, months] = await Promise.all([
+    buildSalesSection(now, view),
+    buildCapacitySection(now, view),
+    // Retention (expiring packages, house pools) is always as of NOW — it is a to-do
+    // list, not history.
     buildRetentionSection(now),
+    selectableMonths(now),
   ]);
   return {
-    period: { asOf: now.toISOString(), monthLabel: monthLabelFor(now) },
+    period: {
+      asOf: now.toISOString(),
+      monthLabel: monthLabelFor(view.ref),
+      month: view.key,
+      isCurrent: view.isCurrent,
+      months,
+    },
     sales,
     capacity,
     retention,
   };
 }
 
+/** The month being viewed: `ref` is an instant inside it ("now" for the running month,
+ * the month's last millisecond for a past one), so every month-window helper works. */
+export interface DashboardMonth {
+  key: string;
+  isCurrent: boolean;
+  ref: Date;
+  start: Date;
+  end: Date;
+}
+
+function monthKey(d: Date): string {
+  const { year, month0 } = studioParts(d);
+  return `${year}-${String(month0 + 1).padStart(2, "0")}`;
+}
+
+/** Parse "YYYY-MM"; anything malformed or in the future falls back to this month. Pure. */
+export function resolveDashboardMonth(month: string | null | undefined, now: Date): DashboardMonth {
+  const current = periodBounds(now);
+  const currentView = { key: monthKey(now), isCurrent: true, ref: now, ...current };
+  const m = month ? /^(\d{4})-(\d{2})$/.exec(month.trim()) : null;
+  if (!m) return currentView;
+  const year = Number(m[1]);
+  const month0 = Number(m[2]) - 1;
+  if (month0 < 0 || month0 > 11) return currentView;
+  const start = studioInstant(year, month0, 1, 0, 0);
+  if (start.getTime() >= current.start.getTime()) return currentView;
+  const end = studioInstant(year, month0 + 1, 1, 0, 0);
+  return { key: monthKey(start), isCurrent: false, ref: new Date(end.getTime() - 1), start, end };
+}
+
+/** Current month back to the month of the first paid sale (at most 36), newest first. */
+async function selectableMonths(now: Date): Promise<{ value: string; label: Bilingual }[]> {
+  let first = now;
+  if (!mockDataMode()) {
+    const [row] = await getDb()
+      .select({ first: sql<Date | null>`min(${charges.createdAt})` })
+      .from(charges)
+      .where(eq(charges.status, "paid"));
+    if (row?.first) first = new Date(row.first);
+  }
+  const out: { value: string; label: Bilingual }[] = [];
+  const { year, month0 } = studioParts(now);
+  const firstStart = periodBounds(first).start.getTime();
+  for (let i = 0; i < 36; i++) {
+    const start = studioInstant(year, month0 - i, 1, 0, 0);
+    if (i > 0 && start.getTime() < firstStart) break;
+    out.push({ value: monthKey(start), label: monthLabelFor(start) });
+  }
+  return out;
+}
+
 // ═════════════════════════ 01 · SALES ═════════════════════════
 
-async function buildSalesSection(now: Date): Promise<SalesSection> {
+async function buildSalesSection(now: Date, view: DashboardMonth): Promise<SalesSection> {
   if (mockDataMode()) return mockSales(now);
 
   const db = getDb();
-  const { start: mStart, end: mEnd } = periodBounds(now);
-  const { start: pmStart, end: pmEnd } = priorPeriodBounds(now);
-  const { start: dStart, end: dEnd } = dayBounds(now);
-  const { start: pdStart, end: pdEnd } = priorDayBounds(now);
+  // A past month: its whole-month figures vs the month before; "today" becomes the
+  // month's last day (the screen hides it), and the sparkline covers every day.
+  const ref = view.ref;
+  const { start: mStart, end: mEnd } = periodBounds(ref);
+  const { start: pmStart, end: pmEnd } = priorPeriodBounds(ref);
+  const { start: dStart, end: dEnd } = dayBounds(ref);
+  const { start: pdStart, end: pdEnd } = priorDayBounds(ref);
 
   // Cash-basis revenue (paid charges) — same source as the Payments tile.
   const paidSum = (s: Date, e: Date) =>
@@ -333,7 +410,10 @@ async function buildSalesSection(now: Date): Promise<SalesSection> {
   // 14-day sparkline: paid revenue per BANGKOK day, zero-filled in JS. dStart is
   // already the Bangkok day edge (dayBounds), so exact −24h steps stay aligned
   // (ICT has no DST).
-  const sparkStart = addDays(dStart, -(SPARKLINE_DAYS - 1));
+  const sparkDays = view.isCurrent
+    ? SPARKLINE_DAYS
+    : Math.round((mEnd.getTime() - mStart.getTime()) / (24 * 3_600_000));
+  const sparkStart = addDays(dStart, -(sparkDays - 1));
 
   // Revenue mix: paid charges this month grouped by packageId (→ category in JS).
   // Per-instructor: redeemed bookings this month, hours (Σ creditCost) + instructor type.
@@ -414,7 +494,7 @@ async function buildSalesSection(now: Date): Promise<SalesSection> {
 
   // Sparkline (zero-filled, oldest→newest).
   const byDay = new Map<string, number>(sparkRows.map((r) => [r.day, r.total]));
-  const dailyRevenue = denseDailyRevenue(byDay, now);
+  const dailyRevenue = denseDailyRevenue(byDay, ref, sparkDays);
 
   // Mix by category (group | private | rental). The catalog is loaded ONCE here and
   // passed into the pure helper — never once per row (N+1).
@@ -496,11 +576,13 @@ async function buildSalesSection(now: Date): Promise<SalesSection> {
 
 // ═════════════════════════ 02 · CAPACITY ═════════════════════════
 
-async function buildCapacitySection(now: Date): Promise<CapacitySection> {
+async function buildCapacitySection(now: Date, view: DashboardMonth): Promise<CapacitySection> {
   if (mockDataMode()) return mockCapacity(now);
 
   const db = getDb();
-  const fillStart = new Date(now.getTime() - FILL_RATE_DAYS * 24 * 3_600_000);
+  // Running month: the rolling last FILL_RATE_DAYS. A past month: that month's classes.
+  const fillStart = view.isCurrent ? new Date(now.getTime() - FILL_RATE_DAYS * 24 * 3_600_000) : view.start;
+  const fillEnd = view.isCurrent ? now : view.end;
   const alertsEnd = new Date(now.getTime() + ALERTS_HORIZON_HOURS * 3_600_000);
 
   const bookedCount = sql<number>`(
@@ -527,7 +609,7 @@ async function buildCapacitySection(now: Date): Promise<CapacitySection> {
         and(
           eq(classInstances.status, "published"),
           gte(classInstances.startsAt, fillStart),
-          lt(classInstances.startsAt, now),
+          lt(classInstances.startsAt, fillEnd),
         ),
       ),
     db
@@ -552,7 +634,8 @@ async function buildCapacitySection(now: Date): Promise<CapacitySection> {
 
   const { overall, byType } = computeFillRates(fillRows);
 
-  const alerts = alertRows
+  // Alerts are decisions to take now — none for a month already over.
+  const alerts = !view.isCurrent ? [] : alertRows
     .map((r) => buildAlert(r.id, r.startsAt, r.type, r.booked ?? 0, r.capacity, r.waitlistCount ?? 0))
     .filter((a): a is NonNullable<typeof a> => a !== null);
 
