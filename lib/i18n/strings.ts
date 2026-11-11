@@ -120,8 +120,8 @@ export const STR = {
     th: "เหลือเวลาไม่ถึง {n} นาทีก่อนคลาสเริ่ม กรุณาติดต่อแอดมินผ่านทางไลน์เพื่อจอง",
   },
   err_too_late_to_book: {
-    en: "It's less than 40 minutes before the class — please contact our admin on LINE.",
-    th: "เหลือเวลาไม่ถึง 40 นาทีก่อนคลาสเริ่ม กรุณาติดต่อแอดมินผ่านทางไลน์",
+    en: "It's less than 4 hours before the class — please contact our admin on LINE.",
+    th: "เหลือเวลาไม่ถึง 4 ชั่วโมงก่อนคลาสเริ่ม กรุณาติดต่อแอดมินผ่านทางไลน์",
   },
   book_admin_only_hint: {
     en: "This class is booked by contacting our admin on LINE.",
