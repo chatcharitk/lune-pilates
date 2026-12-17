@@ -756,6 +756,18 @@ export const STR = {
   toast_template_added: { en: "Template slot added", th: "เพิ่มช่วงคลาสแล้ว" },
   toast_template_updated: { en: "Template slot updated", th: "แก้ไขช่วงคลาสแล้ว" },
   toast_template_removed: { en: "Template slot removed", th: "ลบช่วงคลาสแล้ว" },
+  // copy a slot / a whole day onto other weekdays (saves re-entering each class)
+  copy_slot: { en: "Copy", th: "คัดลอก" },
+  copy_day: { en: "Copy day", th: "คัดลอกทั้งวัน" },
+  copy_slot_title: { en: "Copy class to other days", th: "คัดลอกคลาสไปวันอื่น" },
+  copy_day_title: { en: "Copy day to other days", th: "คัดลอกทั้งวันไปวันอื่น" },
+  copy_to_days: { en: "Copy to", th: "คัดลอกไปยัง" },
+  copy_source_day: { en: "{n} classes from {day}", th: "{n} คลาสจาก{day}" },
+  toast_template_copied: { en: "Copied {n} classes", th: "คัดลอก {n} คลาสแล้ว" },
+  toast_template_copy_none: {
+    en: "Those days already have these classes.",
+    th: "วันเหล่านั้นมีคลาสเหล่านี้อยู่แล้ว",
+  },
   err_template_invalid: {
     en: "Please check the slot details and try again.",
     th: "กรุณาตรวจสอบรายละเอียดช่วงคลาสแล้วลองใหม่",

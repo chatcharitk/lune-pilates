@@ -846,6 +846,105 @@ export async function deleteTemplateSlot(
   return { ok: true };
 }
 
+// ───────────────────────── copy template slots ─────────────────────────
+
+// Copy one or more EXISTING template slots onto other weekday(s) — the time-saver for
+// a week that repeats (e.g. "copy Monday to Tue–Fri"). The slot fields are read
+// SERVER-SIDE from the stored rows (never trusted from the client — §8); only the day
+// changes. Idempotent per target day: an identical active slot already there (same
+// time + type) is skipped, so re-copying never piles up duplicates. Like the other
+// template edits, this only changes what generation produces — it never touches
+// already-generated class instances (CLAUDE.md §5 invariant 5).
+const copyTemplateInput = z.object({
+  slotIds: z.array(z.string().uuid()).min(1).max(100),
+  targetDays: z.array(z.number().int().min(1).max(7)).min(1).max(7),
+});
+export type CopyTemplateSlotsInput = z.infer<typeof copyTemplateInput>;
+
+export type CopyTemplateSlotsResult =
+  | { ok: true; copied: number; skipped: number }
+  | { ok: false; code: TemplateCrudFailureCode };
+
+/**
+ * Duplicate the given active template slots onto each target weekday. Returns how many
+ * rows were created (`copied`) and how many were skipped because the slot's own day was
+ * a target or an identical slot already exists there (`skipped`). No source resolves →
+ * UNKNOWN_TEMPLATE.
+ */
+export async function copyTemplateSlots(
+  raw: CopyTemplateSlotsInput,
+): Promise<CopyTemplateSlotsResult> {
+  if (!(await requireOwner())) return { ok: false, code: "UNAUTHORIZED" };
+
+  const parsed = copyTemplateInput.safeParse(raw);
+  if (!parsed.success) return { ok: false, code: "INVALID_INPUT" };
+  const { slotIds } = parsed.data;
+  const targets = Array.from(new Set(parsed.data.targetDays));
+
+  if (mockDataMode()) {
+    // No DB to resolve sources / detect collisions — report an optimistic count.
+    return { ok: true, copied: slotIds.length * targets.length, skipped: 0 };
+  }
+
+  const db = getDb();
+
+  // The SOURCE slots are read from the DB (active only) — their fields are the truth,
+  // never the client's (§8). Only the day will differ in the copies.
+  const sources = await db
+    .select()
+    .from(classTemplates)
+    .where(and(inArray(classTemplates.id, slotIds), eq(classTemplates.active, true)));
+  if (sources.length === 0) return { ok: false, code: "UNKNOWN_TEMPLATE" };
+
+  // Existing active slots on the target days, so a copy never duplicates one already
+  // there (idempotent re-copy). Keyed day|time|type; the batch adds to the same set.
+  const existing = await db
+    .select({
+      dayOfWeek: classTemplates.dayOfWeek,
+      time: classTemplates.time,
+      type: classTemplates.type,
+    })
+    .from(classTemplates)
+    .where(and(inArray(classTemplates.dayOfWeek, targets), eq(classTemplates.active, true)));
+  const seen = new Set(existing.map((e) => `${e.dayOfWeek}|${e.time}|${e.type}`));
+
+  const toInsert: (typeof classTemplates.$inferInsert)[] = [];
+  let skipped = 0;
+  for (const src of sources) {
+    for (const day of targets) {
+      if (day === src.dayOfWeek) {
+        skipped++; // never copy a slot onto its own day
+        continue;
+      }
+      const key = `${day}|${src.time}|${src.type}`;
+      if (seen.has(key)) {
+        skipped++; // already on that day (or added earlier in this batch)
+        continue;
+      }
+      seen.add(key);
+      toInsert.push({
+        dayOfWeek: day,
+        time: src.time,
+        type: src.type,
+        name: src.name,
+        level: src.level,
+        description: src.description,
+        durationMin: src.durationMin,
+        capacity: effectiveCapacity(src.capacity, src.type),
+        instructorId: src.instructorId,
+        active: true,
+      });
+    }
+  }
+
+  if (toInsert.length > 0) {
+    await db.insert(classTemplates).values(toInsert);
+  }
+
+  revalidatePath("/admin/schedule");
+  return { ok: true, copied: toInsert.length, skipped };
+}
+
 // ───────────────────────── instructor resolution ─────────────────────────
 
 const INVALID = Symbol("invalid-instructor");
